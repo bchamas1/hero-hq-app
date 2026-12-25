@@ -37,9 +37,8 @@ label input,label select{margin-top:4px;color:var(--ink)}
 
 header{position:relative;background:var(--k)}
 .sky{position:relative;height:clamp(250px,38vh,420px);overflow:hidden;background:#0b0b0b}
-.sky img,.sky canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
-.sky img{object-fit:cover;object-position:46% 40%;filter:brightness(.82) contrast(1.05)}
-.sky::after{content:"";position:absolute;inset:0;background:linear-gradient(#0b0b0b66,#0b0b0b00 30%,#0b0b0b00 55%,#0b0b0b)}
+.sky canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+.sky::after{content:"";position:absolute;inset:0;background:linear-gradient(#0b0b0b00 86%,#0b0b0b)}
 .date{position:absolute;top:14px;z-index:1;left:max(16px,calc(50% - 380px));background:var(--gold);color:var(--k);padding:5px 14px;font-weight:700;border:3px solid var(--k);transform:rotate(-2deg)}
 .hello{position:relative;z-index:1;max-width:792px;margin:-34px auto 0;padding:0 16px 18px}
 .hello h1{color:#fff;-webkit-text-stroke:8px var(--k);paint-order:stroke fill;overflow-wrap:anywhere}
@@ -156,7 +155,7 @@ addEventListener('DOMContentLoaded',()=>{if(!solo&&/iPhone|iPad/.test(navigator.
 <main>
 <section id="todo" aria-label="To-do">
 <p id="install" class="note" style="margin:0;border-radius:0" hidden></p>
-<header><div class="sky"><img src="city.jpg" alt="" decoding="async"><canvas id="rain" aria-hidden="true"></canvas></div>
+<header><div class="sky"><canvas id="rain" aria-hidden="true"></canvas></div>
 <div class="date" id="date"></div>
 <div class="hello"><h1 id="greet">Hello</h1><p id="sum">Loading your list</p><button id="nameBtn">Change name</button></div></header>
 <div class="in">
@@ -490,37 +489,45 @@ async function spoken(){
 const hush=()=>{clearTimeout(quiet);quiet=setTimeout(()=>stopMic?.(),2800)};
 /* On-device voice, for the installed app: record, then turn it into text here */
 let worker=null,local=false,jobs=new Map(),got={};
-function engine(){if(worker)return worker;worker=new Worker('voice.js',{type:'module'});
+function engine(){if(worker)return worker;worker=new Worker('voice.js',{type:'module',name:small?'tiny':'base'});
  worker.onmessage=({data:d})=>{if(d.type==='progress'){got[d.file]=[d.loaded,d.total];const v=Object.values(got),a=v.reduce((n,x)=>n+x[0],0),b=v.reduce((n,x)=>n+x[1],0);if(jobs.size&&a<b)tell(`Setting up voice for the first time, ${Math.round(a/b*100)}%. Keep the app open.`);return}
   if(d.type==='text'){jobs.get(d.id)?.[0](d.text);jobs.delete(d.id)}
   if(d.type==='error'){for(const j of jobs.values())j[1](new Error(d.message));jobs.clear()}};
  worker.onerror=()=>{for(const j of jobs.values())j[1](new Error('engine'));jobs.clear();worker=null};return worker}
 const toText=audio=>new Promise((ok,no)=>{const i=id();engine();jobs.set(i,[ok,no]);worker.postMessage({id:i,audio},[audio.buffer])});
+/* 'busy' left behind means the phone closed the app mid-way, so use the smaller speech model from then on */
+let small=false;const keep=(k,v)=>{try{localStorage.setItem(k,v)}catch{}},mark2=v=>keep('hqvoice',v);
 async function record(){
  if(!navigator.mediaDevices?.getUserMedia||!self.MediaRecorder){local=true;keyboard();local=false;return}
  local=true;mic(true);tell('Choose Allow if your phone asks to use the microphone.');$('q-title').value='';
- const ctx=new (self.AudioContext||self.webkitAudioContext)();ctx.resume?.().catch(()=>{});let stream,cancelled=false;stopMic=()=>cancelled=true;
- const end=m=>{stream?.getTracks().forEach(t=>t.stop());ctx.close().catch(()=>{});mic(false);local=false;$('mic').disabled=$('q-add').disabled=false;if(m)tell(m)};
- try{stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}})}
- catch(e){return end(e.name==='NotAllowedError'?(IOS?'The microphone is blocked. Open iPhone Settings, Apps, Safari, Microphone, and choose Ask or Allow. Then close Hero HQ and open it again.':'The microphone is blocked. Allow it for this site in your browser settings, then try again.'):e.name==='NotFoundError'?'No microphone was found.':'The microphone didn\'t start. Close other apps that use it and try again.')}
+ let ctx=null,stream,cancelled=false;stopMic=()=>cancelled=true;
+ const end=m=>{stream?.getTracks().forEach(t=>t.stop());ctx?.close().catch(()=>{});ctx=null;try{if(localStorage.getItem('hqvoice')==='busy')mark2('ok')}catch{}$('mic').style.boxShadow='';mic(false);local=false;$('mic').disabled=$('q-add').disabled=false;if(m)tell(m)};
+ try{stream=await navigator.mediaDevices.getUserMedia({audio:true})}
+ catch(e){return end(e.name==='NotAllowedError'?(IOS?'The microphone is blocked. Open iPhone Settings, Apps, Safari, Microphone, and choose Ask or Allow. Then close Hero HQ and open it again.':'The microphone is blocked. Allow it for this site in your browser settings, then try again.'):e.name==='NotFoundError'?'No microphone was found.':`The microphone didn't start. Close other apps that use it and try again. (${e.name})`)}
  if(cancelled)return end(HINT);
- if(ctx.state!=='running')ctx.resume?.().catch(()=>{});
- try{engine().postMessage({})}catch{}
- const rec=new MediaRecorder(stream),bits=[],an=ctx.createAnalyser(),buf=new Float32Array(1024);an.fftSize=1024;ctx.createMediaStreamSource(stream).connect(an);
- let spoke=0,loud=0,floor=.01;const t0=Date.now(),halt=()=>{if(rec.state!=='inactive')rec.stop()};stopMic=halt;
- const watch=setInterval(()=>{const n=Date.now();if(ctx.state==='running'){an.getFloatTimeDomainData(buf);let q=0;for(const x of buf)q+=x*x;q=Math.sqrt(q/buf.length);if(n-t0<300)floor=Math.min(.02,Math.max(.004,q));if(q>Math.max(.012,floor*2.2)){loud=n;spoke++}
-   $('mic').style.boxShadow=`0 0 0 ${Math.min(14,q*160)}px #f5c21b55`;if(spoke>2&&n-loud>1900||spoke<=2&&n-t0>9000)halt()}if(n-t0>28000)halt()},80);
- rec.ondataavailable=e=>e.data.size&&bits.push(e.data);
- rec.onstop=async()=>{clearInterval(watch);$('mic').style.boxShadow='';stream.getTracks().forEach(t=>t.stop());mic(false);
-  if(ctx.state==='running'&&spoke<=2)return end('I didn\'t hear anything. Tap the mic and try again.');
-  $('mic').disabled=$('q-add').disabled=true;tell('Working out what you said');
-  try{const a=await ctx.decodeAudioData(await new Blob(bits,{type:rec.mimeType}).arrayBuffer()),o=new OfflineAudioContext(1,Math.max(1,Math.ceil(a.duration*16000)),16000),src=o.createBufferSource();src.buffer=a;src.connect(o.destination);src.start();
-   const pcm=new Float32Array((await o.startRendering()).getChannelData(0)),text=(await toText(pcm)).trim();end();
-   if(!text||/^\W*(?:\[.*\]|\(.*\)|you|thank you|thanks for watching)\W*$/i.test(text))return tell('I didn\'t catch that. Tap the mic and try again.');
-   heard=text;spoken()}
-  catch(e){end(navigator.onLine?'Voice couldn\'t load. Try again, or use the mic on your keyboard.':'Voice needs internet to load. Use the mic on your keyboard for now.')}};
- rec.start();tell('Listening. Talk now. It stops when you pause, or tap the mic again.');
+ let rec;const bits=[];try{rec=new MediaRecorder(stream);rec.ondataavailable=e=>e.data.size&&bits.push(e.data);rec.start()}catch(e){return end(`Recording didn't start. Close Hero HQ, open it again and retry. (${e.name})`)}
+ mark2('busy');try{engine().postMessage({})}catch{}
+ /* The meter only decides when to stop by itself. iPhones can feed it silence while the recording is fine, so it never decides whether you spoke. */
+ let an=null;const buf=new Float32Array(1024);try{ctx=new (self.AudioContext||self.webkitAudioContext)();ctx.resume?.().catch(()=>{});an=ctx.createAnalyser();an.fftSize=1024;ctx.createMediaStreamSource(stream).connect(an)}catch{}
+ let spoke=0,loud=0,floor=.01,alive=false,told=false;const t0=Date.now(),halt=()=>{if(rec.state!=='inactive')rec.stop()};stopMic=halt;
+ const watch=setInterval(()=>{const n=Date.now()-t0;let q=0;if(an&&ctx?.state==='running'){an.getFloatTimeDomainData(buf);for(const x of buf)q+=x*x;q=Math.sqrt(q/buf.length)}
+   if(q>1e-5)alive=true;if(n<300)floor=Math.min(.02,Math.max(.004,q));if(q>Math.max(.01,floor*2)){loud=n;spoke++}
+   $('mic').style.boxShadow=`0 0 0 ${Math.min(14,q*160)}px #f5c21b55`;
+   if(!alive&&n>1200&&!told){told=true;tell('Listening. Talk now, then tap the mic again when you\'re done.')}
+   if(spoke>2&&n-loud>2000||n>28000)halt()},80);
+ rec.onstop=async()=>{clearInterval(watch);const secs=((Date.now()-t0)/1000).toFixed(1);stream.getTracks().forEach(t=>t.stop());mic(false);
+  $('mic').disabled=$('q-add').disabled=true;tell('Working out what you said');let step='sound';
+  try{const a=await new Promise(async(ok,no)=>{const o=new (self.OfflineAudioContext||self.webkitOfflineAudioContext)(1,16000,16000);o.decodeAudioData(await new Blob(bits,{type:rec.mimeType}).arrayBuffer(),ok,no)});
+   const raw=a.getChannelData(0);let top=0;for(const x of raw)top=Math.max(top,Math.abs(x));
+   if(top<.002)return end(`The microphone sent no sound. Close Hero HQ, open it again and retry. (${secs}s, ${bits.length?'silent':'empty'})`);
+   const up=Math.min(12,.85/top),pcm=new Float32Array(raw.length+8000);for(let i=0;i<raw.length;i++)pcm[i+4800]=raw[i]*up;
+   step='voice';const text=(await toText(pcm)).trim();end();
+   if(!text||/^\W*(?:\[.*\]|\(.*\)|you|thank you|thanks for watching)\W*$/i.test(text))return tell(`I didn't catch that. Hold the phone closer and try again. (${secs}s, level ${Math.round(top*100)})`);
+   heard=text.replace(/(^|[,.]\s*)new (?:girl|gold|gull|go)\b(?=[,.:\s])/gi,'$1new goal').replace(/^\s*(?:cook|foot|but|had|and)\s+(?=[^.,]*\b(?:on|to) my calendar\b)/i,'Add ');spoken()}
+  catch(e){end(step==='sound'?`The recording couldn't be read. Try again. (${secs}s, ${rec.mimeType||'no type'})`:navigator.onLine?`Voice couldn't load. Try again, or use the mic on your keyboard. (${String(e?.message||e).slice(0,80)})`:'Voice needs internet the first time. Use the mic on your keyboard for now.')}};
+ tell('Listening. Talk now. It stops when you pause, or tap the mic again.');
 }
+if(self.HQ_VOICE)try{addEventListener('pagehide',()=>{if(localStorage.getItem('hqvoice')==='busy')mark2('ok')});small=localStorage.getItem('hqsmall')==='1';const v=localStorage.getItem('hqvoice');if(v==='busy'){mark2('ok');small=true;keep('hqsmall','1');tell('Voice was too heavy for your phone last time, so I switched to a lighter version. Tap the mic and try again.')}else if(v==='ok'&&(IOS||!(self.SpeechRecognition||self.webkitSpeechRecognition)))setTimeout(()=>{try{engine().postMessage({})}catch{}},2500)}catch{}
 function listen(){
  if(hearing)return stopMic?.();
  if(!dict&&self.HQ_VOICE&&(IOS||!SR||noMic))return record();
@@ -576,13 +583,49 @@ pager.addEventListener('scroll',()=>{if(pager.clientWidth!==lastW)return;clearTi
 pager.addEventListener('touchstart',()=>PAGES.forEach(p=>$(p).inert=false),{passive:true});
 new ResizeObserver(()=>{if(pager.clientWidth===lastW)return;lastW=pager.clientWidth;pager.scrollTo({left:PAGES.indexOf(page)*lastW,behavior:'instant'})}).observe(pager);
 
-/* Rain */
-{const cv=$('rain'),c=cv.getContext('2d');let w=0,h=0,drops=[],rings=[],raf=0,seen=true,last=0;
+/* The night city: drawn once in layers, then lights, traffic, clouds and rain move over it */
+{const cv=$('rain'),c=cv.getContext('2d');let w=0,h=0,R=1,back,front,wins=[],reds=[],cars=[],clouds=[],drops=[],rings=[],raf=0,seen=true,last=0,T=0,bolt=9,flash=0;
+const layer=()=>{const o=document.createElement('canvas');o.width=w*R;o.height=h*R;const x=o.getContext('2d');x.scale(R,R);return[o,x]};
 const drop=(d,any)=>{d.z=Math.random()**1.7;d.x=Math.random()*(w+80)-20;d.y=any?Math.random()*h:-40-Math.random()*60;d.v=620+d.z*900;d.l=9+d.z*24;return d};
-const size=()=>{const r=Math.min(devicePixelRatio||1,2);w=cv.clientWidth;h=cv.clientHeight;cv.width=w*r;cv.height=h*r;c.setTransform(r,0,0,r,0,0);drops=Array.from({length:Math.min(420,Math.round(w*h/620))},()=>drop({},true));draw(0)};
-function draw(dt){c.clearRect(0,0,w,h);c.lineCap='round';
- for(let k=0;k<3;k++){c.beginPath();for(const d of drops){if(Math.min(2,d.z*3|0)!==k)continue;d.y+=d.v*dt;d.x-=d.v*dt*.13;if(d.y>h*(.72+.28*d.z)){if(d.z>.35&&rings.length<40)rings.push({x:d.x,y:Math.min(h-3,h*(.72+.28*d.z)),t:0,z:d.z});drop(d)}c.moveTo(d.x,d.y);c.lineTo(d.x+d.l*.13,d.y-d.l)}
-  c.strokeStyle=`rgba(226,232,240,${[.16,.26,.42][k]})`;c.lineWidth=[.6,.9,1.4][k];c.stroke()}
+const road=()=>h*.8;
+function build(){let seed=77;const rnd=()=>(seed=(seed*16807)%2147483647)/2147483647,at=(a,b)=>a+rnd()*(b-a);wins=[];reds=[];
+ let x;[back,x]=layer();let g=x.createLinearGradient(0,0,0,h);g.addColorStop(0,'#030304');g.addColorStop(.6,'#0c0a06');g.addColorStop(1,'#2a1e08');x.fillStyle=g;x.fillRect(0,0,w,h);
+ [front,x]=layer();const G=road();
+ const rows=[{top:.3,low:.52,bw:[20,40],a:'#17130a',b:'#100d08',lit:.13,ww:1.5,wh:2,gx:4.5,gy:6,al:.42},{top:.36,low:.66,bw:[30,58],a:'#100e09',b:'#0a0907',lit:.2,ww:2.2,wh:3.2,gx:6.5,gy:8.5,al:.7},{top:.56,low:.76,bw:[46,84],a:'#090807',b:'#050505',lit:.17,ww:3.4,wh:5,gx:10,gy:13,al:.95}];
+ rows.forEach((L,n)=>{for(let X=-at(4,20);X<w;){const W=at(...L.bw),mid=1-Math.abs((X+W/2)/w-.4)*.5,t=h*(L.low-(L.low-L.top)*rnd()*mid),kind=rnd();
+   g=x.createLinearGradient(X,0,X+W,0);g.addColorStop(0,L.a);g.addColorStop(.62,L.a);g.addColorStop(.63,L.b);g.addColorStop(1,L.b);x.fillStyle=g;x.fillRect(X,t,W,G-t);
+   if(kind<.34){const a=W*.2,k=at(8,20);x.fillRect(X+a,t-k,W-2*a,k+1);if(kind<.17){x.fillRect(X+W*.36,t-k*1.7,W*.28,k);x.fillRect(X+W/2-.7,t-k*1.7-at(14,30),1.4,40);reds.push([X+W/2,t-k*1.7-14,rnd()*3])}}
+   else if(kind<.5){x.beginPath();x.moveTo(X,t+1);x.lineTo(X+W*.5,t-at(12,26));x.lineTo(X+W,t+1);x.fill()}
+   else if(kind<.66){const q=X+W*.25;x.fillRect(q,t-13,12,9);x.beginPath();x.moveTo(q-1,t-13);x.lineTo(q+6,t-18);x.lineTo(q+13,t-13);x.fill();x.fillRect(q+1,t-5,1.3,6);x.fillRect(q+10,t-5,1.3,6)}
+   else if(kind<.8){x.fillRect(X+W*.7,t-at(12,24),1.3,26);x.fillRect(X+W*.2,t-5,W*.24,6)}
+   x.fillStyle='rgba(245,205,110,.10)';x.fillRect(X,t,W*.62,.8);
+   const cols=Math.floor((W-6)/L.gx),off=(W-(cols-1)*L.gx-L.ww)/2;
+   for(let y=t+7;y<G-8;y+=L.gy){const floor=rnd()<.05;for(let k=0;k<cols;k++){const v=rnd(),on=floor||v<L.lit;const px=X+off+k*L.gx,side=px>X+W*.62?.5:1;
+     if(!on){if(n&&v>.6){x.fillStyle='rgba(255,220,150,.035)';x.fillRect(px,y,L.ww,L.wh)}continue}
+     const u=rnd(),col=u<.72?'245,194,80':u<.92?'255,226,170':'190,205,225',al=L.al*side*at(.35,1);
+     if(n&&rnd()<.16)wins.push({x:px,y,w:L.ww,h:L.wh,c:`rgba(${col},${al.toFixed(2)})`,o:rnd()>.35,t:rnd()*9});else{x.fillStyle=`rgba(${col},${al.toFixed(2)})`;x.fillRect(px,y,L.ww,L.wh)}}}
+   X+=W+(n===2?at(-2,16):at(-3,3))}
+  g=x.createLinearGradient(0,h*.45,0,G);g.addColorStop(0,'rgba(60,42,12,0)');g.addColorStop(1,`rgba(60,42,12,${[.38,.22,.06][n]})`);x.globalCompositeOperation='source-atop';x.fillStyle=g;x.fillRect(0,0,w,h);x.globalCompositeOperation='source-over'});
+ x.fillStyle='#050505';x.fillRect(0,G,w,h-G);
+ for(let k=0;k<w/62+1;k++){const X=k*62+18;x.fillStyle='#030303';x.fillRect(X,G-25,1.5,26);x.fillRect(X,G-25,9,1.3);g=x.createRadialGradient(X+9,G-23,0,X+9,G-23,20);g.addColorStop(0,'rgba(255,205,100,.6)');g.addColorStop(.15,'rgba(245,185,70,.22)');g.addColorStop(1,'rgba(245,185,70,0)');x.fillStyle=g;x.fillRect(X-12,G-44,42,42);g=x.createLinearGradient(0,G,0,h);g.addColorStop(0,'rgba(245,190,80,.34)');g.addColorStop(1,'rgba(245,190,80,0)');x.fillStyle=g;for(let y=G+1;y<h;y+=2.4)x.fillRect(X+9-at(1,4),y,at(2,7),1)}
+ clouds=Array.from({length:7},()=>({x:rnd()*w,y:at(0,h*.34),r:at(60,130),v:at(3,8),a:at(.1,.2)}));
+ cars=Array.from({length:Math.max(3,w/130|0)},(_,k)=>({x:rnd()*w,d:k%2?1:-1,v:at(34,62)}))}
+const size=()=>{R=Math.min(devicePixelRatio||1,2);w=cv.clientWidth;h=cv.clientHeight;if(!w||!h)return;cv.width=w*R;cv.height=h*R;c.setTransform(R,0,0,R,0,0);build();drops=Array.from({length:Math.min(420,Math.round(w*h/520))},()=>drop({},true));draw(0)};
+function draw(dt){if(!back)return;T+=dt;c.drawImage(back,0,0,w,h);
+ if((bolt-=dt)<0){flash=1;bolt=14+Math.random()*16}flash=Math.max(0,flash-dt*1.6);
+ if(flash){c.fillStyle=`rgba(150,160,185,${.16*flash})`;c.fillRect(0,0,w,h)}
+ /* searchlight and signal */
+ const sx=w*.76,ex=w*(.6+.045*Math.sin(T*.22)),ey=h*.2,rr=Math.min(38,w*.095);
+ let g=c.createLinearGradient(sx,h*.8,ex,ey);g.addColorStop(0,'rgba(245,194,27,.3)');g.addColorStop(1,'rgba(245,194,27,.05)');c.fillStyle=g;c.beginPath();c.moveTo(sx-3,h*.8);c.lineTo(ex-rr*1.2,ey);c.lineTo(ex+rr*1.2,ey);c.lineTo(sx+3,h*.8);c.fill();
+ for(const k of clouds){k.x+=k.v*dt;if(k.x-k.r*1.6>w)k.x=-k.r*1.6;c.save();c.translate(k.x,k.y);c.scale(1.6,.42);g=c.createRadialGradient(0,0,0,0,0,k.r);g.addColorStop(0,`rgba(${flash?'120,126,140':'66,56,38'},${k.a+flash*.12})`);g.addColorStop(1,'rgba(60,50,34,0)');c.fillStyle=g;c.fillRect(-k.r,-k.r,k.r*2,k.r*2);c.restore()}
+ c.save();c.translate(ex,ey);c.rotate(.12);c.fillStyle='rgba(245,194,27,.62)';c.beginPath();c.ellipse(0,0,rr*1.22,rr*.72,0,0,7);c.fill();c.scale(rr/34,rr/34);c.fillStyle='#0b0a06';c.beginPath();c.moveTo(6,-20);c.lineTo(-13,4);c.lineTo(-1,4);c.lineTo(-7,20);c.lineTo(14,-5);c.lineTo(2,-5);c.closePath();c.fill();c.restore();
+ c.drawImage(front,0,0,w,h);
+ for(const q of wins){if((q.t-=dt)<0){q.o=!q.o;q.t=2+Math.random()*11}if(q.o){c.fillStyle=q.c;c.fillRect(q.x,q.y,q.w,q.h)}}
+ for(const q of reds){const a=Math.max(0,Math.sin(T*2+q[2]*2));c.fillStyle=`rgba(255,60,40,${.15+.75*a})`;c.beginPath();c.arc(q[0],q[1],1.5,0,7);c.fill()}
+ const G=road();for(const k of cars){k.x+=k.d*k.v*dt;if(k.x>w+40)k.x=-40;if(k.x<-40)k.x=w+40;const y=G+(k.d>0?8:3),q=k.d>0?'255,232,180':'255,50,35';c.fillStyle='#000';c.fillRect(k.x-7,y-4,14,4);c.fillRect(k.x-4,y-7,8,4);c.fillStyle=`rgba(${q},.95)`;c.fillRect(k.x+6*k.d,y-3.4,2,1.6);c.fillStyle=`rgba(${q},.16)`;c.fillRect(k.x+(k.d>0?7:-1),y-3,k.d>0?26:9,2);for(let n=0;n<4;n++){c.fillStyle=`rgba(${q},${.24-n*.05})`;c.fillRect(k.x+6*k.d-1-n*.4,y+2+n*3,3+n*.8,1.2)}}
+ c.lineCap='round';
+ for(let k=0;k<3;k++){c.beginPath();for(const d of drops){if(Math.min(2,d.z*3|0)!==k)continue;d.y+=d.v*dt;d.x-=d.v*dt*.13;const end=h*(.79+.17*d.z);if(d.y>end){if(d.z>.3&&rings.length<40)rings.push({x:d.x,y:Math.min(h-3,end),t:0,z:d.z});drop(d)}c.moveTo(d.x,d.y);c.lineTo(d.x+d.l*.13,d.y-d.l)}
+  c.strokeStyle=`rgba(214,214,206,${[.13,.21,.34][k]})`;c.lineWidth=[.6,.9,1.3][k];c.stroke()}
  rings=rings.filter(r=>(r.t+=dt)<.32);for(const r of rings){const q=r.t/.32;c.beginPath();c.ellipse(r.x,r.y,1+q*7*r.z,.5+q*2.2*r.z,0,0,7);c.strokeStyle=`rgba(236,226,196,${.4*(1-q)})`;c.lineWidth=.8;c.stroke()}}
 const tick=t=>{draw(Math.min(.04,(t-last)/1000));last=t;raf=requestAnimationFrame(tick)};
 const run=()=>{cancelAnimationFrame(raf);if(seen&&!document.hidden&&!still.matches){last=performance.now();raf=requestAnimationFrame(tick)}};
